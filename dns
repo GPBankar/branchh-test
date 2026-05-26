@@ -1,0 +1,75 @@
+#!/bin/bash
+# Simple DNS setup script for Ubuntu using BIND9
+# Usage: sudo ./setup_dns.sh <IP_ADDRESS> <DOMAIN_NAME>
+
+IP=$1
+DOMAIN=$2
+
+if [ -z "$IP" ] || [ -z "$DOMAIN" ]; then
+  echo "Usage: sudo ./setup_dns.sh <IP_ADDRESS> <DOMAIN_NAME>"
+  exit 1
+fi
+
+# Install BIND9
+apt update && apt install -y bind9 bind9utils bind9-doc
+
+# Enable and start service
+systemctl enable bind9
+systemctl start bind9
+
+# Extract network part for reverse zone (assumes /24 network)
+NET=$(echo $IP | cut -d. -f1-3)
+LAST=$(echo $IP | cut -d. -f4)
+REV_ZONE="$(echo $NET | awk -F. '{print $3"."$2"."$1}').in-addr.arpa"
+
+# Configure zones
+cat <<EOF > /etc/bind/named.conf.local
+zone "$DOMAIN" {
+    type master;
+    file "/etc/bind/db.$DOMAIN";
+};
+
+zone "$REV_ZONE" {
+    type master;
+    file "/etc/bind/db.$NET";
+};
+EOF
+
+# Forward zone file
+cat <<EOF > /etc/bind/db.$DOMAIN
+\$TTL    604800
+@   IN  SOA ns1.$DOMAIN. admin.$DOMAIN. (
+        $(date +%Y%m%d%H) ; Serial
+        604800     ; Refresh
+        86400      ; Retry
+        2419200    ; Expire
+        604800 )   ; Negative Cache TTL
+;
+@   IN  NS  ns1.$DOMAIN.
+ns1 IN  A   $IP
+www IN  A   $IP
+EOF
+
+# Reverse zone file
+cat <<EOF > /etc/bind/db.$NET
+\$TTL    604800
+@   IN  SOA ns1.$DOMAIN. admin.$DOMAIN. (
+        $(date +%Y%m%d%H) ; Serial
+        604800     ; Refresh
+        86400      ; Retry
+        2419200    ; Expire
+        604800 )   ; Negative Cache TTL
+;
+@   IN  NS  ns1.$DOMAIN.
+$LAST  IN  PTR www.$DOMAIN.
+EOF
+
+# Check configs
+named-checkconf
+named-checkzone $DOMAIN /etc/bind/db.$DOMAIN
+named-checkzone $REV_ZONE /etc/bind/db.$NET
+
+# Restart service
+systemctl restart bind9
+
+echo "✅ DNS server configured for domain $DOMAIN on IP $IP"
